@@ -62,6 +62,20 @@
    - official upstream contribution tasks with high review or policy risk
    - multi-file cross-cutting CI unblocking that requires negotiation
 
+## Working on upkeep itself
+
+Several agent sessions (on different machines, possibly different tools) may work on this repository. They cannot talk to each other, so all shared context lives in the repository and its GitHub issues, never only in a session or a local memory.
+
+- **Roadmap:** issue #2 is the index of all work; keep its progress section current when an issue closes or a new one is filed. Re-fetch the body right before editing it, change only the affected lines, and note the edit (agent and model) in a comment on #2.
+- **Backlog:** every piece of work has an issue. File a new issue for anything discovered but not done now, rather than leaving it in a session transcript.
+- **Claiming:** sessions usually share the owner's GitHub login, so assignment does not identify a session. Claim an issue with a comment naming the agent and the branch, then re-read the issue: if an earlier claim, branch or draft PR exists, withdraw. Release the claim with a comment when stopping. A claim with no linked activity for 7 days is stale; ask the maintainer before taking it over.
+- **Decisions:** record maintainer decisions in the issue where they were made (or the PR), in one short comment, so later sessions do not re-ask them.
+- **Marking:** every issue, comment and PR body an agent writes says that an agent wrote it, naming the tool and model (rule 1), because under the owner's login it would otherwise read as the maintainer's words.
+- **Changes:** work on a branch, open PRs as **drafts**, and never mark one ready; only the maintainer does. `auto-merge-trusted.yml` auto-merges every same-repository non-draft PR that is opened by the owner, contains a commit authored or co-authored by the owner, or carries `Assisted-by: upkeep-bot`, which covers nearly every agent PR. Auto-merge stays enabled once a PR is ready, so do not push to a PR the maintainer has marked ready without asking; propose follow-ups in a comment or a new draft PR.
+- **Review loop:** alternate a review of each atomic change by a separate agent and a simplification pass (`/simplify` in Claude Code), fixing the findings, until a review reports no important findings.
+- **Commits:** one commit (jj revision) with a concise message per atomic change; PRs are merged by rebase, so each commit lands on `main` as is. In this repository the AI disclosure trailer, overriding rule 1's default, is `Assisted-by: <agent>; <model>`, e.g. `Assisted-by: Claude Code; Claude Opus 5.5`. Agent sessions never add `Assisted-by: upkeep-bot`; only upkeep's automated pipelines do.
+- **Scope:** upkeep does regular maintenance on itself (#26); feature work on upkeep is done interactively with the maintainer as product owner.
+
 ## Required repo policy files
 
 - `policies/nixpkgs.md`

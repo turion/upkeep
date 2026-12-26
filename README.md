@@ -20,9 +20,9 @@ Set up the repository in this order:
 
    Adapt the ecosystem and directory to your project; add entries rather than replacing other update rules. Routine bot updates are not auto-merged based on their identity or branch name; their commits must satisfy the authorship rule above.
 
-2. **Require CI before merging.** In repository **Settings → Rules → Rulesets** (or **Settings → Branches** for a classic branch protection rule), protect the default branch and enable required pull requests and the CI status checks that must pass. Select the actual check names reported by your workflows. Without required checks, auto-merge has no check gate to wait for.
+2. **Require CI before merging.** In repository **Settings → Rules → Rulesets** (or **Settings → Branches** for a classic branch protection rule), protect the default branch and enable required pull requests and the CI status checks that must pass. Select the actual check names reported by your workflows. Without required checks, auto-merge has no check gate to wait for. In upkeep itself, require the `CI passed` check from `.github/workflows/ci.yml`; it is an `alls-green` gate over the script tests and workflow lint.
 
-3. **Allow auto-merge.** In **Settings → General → Pull Requests**, enable **Allow auto-merge**. The workflow requests squash auto-merge; GitHub waits for the branch protection requirements before merging.
+3. **Allow auto-merge.** In **Settings → General → Pull Requests**, enable **Allow auto-merge**. The workflow requests rebase auto-merge, so rebase merging must be allowed by both the repository setting and the ruleset; GitHub waits for the branch protection requirements before merging.
 
 4. **Allow the workflow permissions.** The workflow declares `contents: write` and `pull-requests: write` for its token. Check that repository or organization Actions policy permits those permissions; no broader repository-wide token permission is needed for this workflow.
 
