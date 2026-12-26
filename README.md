@@ -31,3 +31,9 @@ Set up the repository in this order:
 ## CI triage guardrails
 
 CI triage follows [`policies/escalation-contract.md`](policies/escalation-contract.md). Use the CI triage issue form to record the required evidence and report fields. Adding the `upkeep:run` label validates the classification, evidence, and attempt count; invalid requests have the label removed with an automated explanation. Validation does not launch a skill or authorize changes.
+
+## CI failure polling
+
+`.github/workflows/ci-triage.yml` polls the owner's repositories every six hours and records failed CI runs as `spoke-ci-failure` issues here; see [`skills/ci-triage.md`](skills/ci-triage.md#automatic-polling).
+
+It needs a `UPKEEP_CI_TOKEN` secret: a fine-grained personal access token with resource owner `turion`, access to the polled repositories, and the repository permissions **Actions: Read and write** (list runs and jobs, download logs, re-run failed jobs) and **Metadata: Read-only**. Issues are written with the workflow's own token.

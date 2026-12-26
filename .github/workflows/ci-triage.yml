@@ -1,21 +1,202 @@
-name: CI triage coordination stub
+name: CI failure poll
+
+# Polls the owner's repositories for failed CI runs and records them as
+# spoke-ci-failure issues; see skills/ci-triage.md ("Automatic polling") for
+# the behaviour and README.md for the UPKEEP_CI_TOKEN setup.
 
 on:
   schedule:
-    - cron: '0 6 * * *'
+    - cron: '17 */6 * * *'
   workflow_dispatch:
+    inputs:
+      lookback-hours:
+        description: Only consider runs created in the last N hours (1-720)
+        default: '7'
+      dry-run:
+        description: Do not re-run or write issues, only report in the run summary
+        type: boolean
+        default: true
 
 permissions:
   contents: read
   issues: write
-  pull-requests: write
+
+concurrency:
+  group: ci-failure-poll
+  cancel-in-progress: false
+
+env:
+  DRY_RUN: ${{ github.event.inputs.dry-run == 'true' }}
 
 jobs:
-  placeholder:
+  poll:
+    # UPKEEP_CI_TOKEN can re-run jobs elsewhere; never run code from another ref with it.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     steps:
-      - name: Explain coordination-layer stub
-        uses: actions/github-script@v7
+      - name: Check out scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test scripts
+        run: node --test .github/scripts/*.test.js
+      - name: Poll failed runs
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        env:
+          LOOKBACK_HOURS: ${{ github.event.inputs.lookback-hours || '7' }}
+        with:
+          github-token: ${{ secrets.UPKEEP_CI_TOKEN }}
+          script: |
+            const fs = require('node:fs');
+            const dir = `${process.env.GITHUB_WORKSPACE}/.github`;
+            const { classifyRun, causeKey, isWatchedRun, selectRepos } = require(`${dir}/scripts/ci-failures.js`);
+            const { MAX_ATTEMPTS } = require(`${dir}/scripts/triage-report.js`);
+            const config = JSON.parse(fs.readFileSync(`${dir}/ci-triage-repos.json`, 'utf8'));
+            const dryRun = process.env.DRY_RUN === 'true';
+            const hours = Number(process.env.LOOKBACK_HOURS);
+            if (!Number.isInteger(hours) || hours < 1 || hours > 720) {
+              core.setFailed(`lookback-hours must be an integer from 1 to 720, got "${process.env.LOOKBACK_HOURS}"`);
+              return;
+            }
+            const since = new Date(Date.now() - hours * 3600 * 1000).toISOString();
+            // A re-run keeps its run's creation time, so list runs created up
+            // to three days earlier and keep those that changed since `since`.
+            const createdSince = new Date(Date.parse(since) - 72 * 3600 * 1000).toISOString();
+
+            const repos = await github.paginate(github.rest.repos.listForUser, {
+              username: config.owner, type: 'owner', per_page: 100,
+            });
+            const failures = [];
+            // Errors fail the step at the end, after everything readable is recorded.
+            const errors = [];
+
+            const pollRun = async ({ owner, repo, fullName, run }) => {
+              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+                owner, repo, run_id: run.id, filter: 'latest', per_page: 100,
+              });
+              for (const job of jobs.filter((j) => j.conclusion === 'failure')) {
+                try {
+                  const { data } = await github.rest.actions.downloadJobLogsForWorkflowRun({ owner, repo, job_id: job.id });
+                  job.log = String(data);
+                } catch (error) {
+                  // Jobs that never got a runner have no log (404, 410); classify them
+                  // without one. Anything else (rate limit, 5xx) is a real error.
+                  if (![404, 410].includes(error.status)) throw error;
+                  core.warning(`${fullName} job ${job.id}: no log (${error.message})`);
+                  job.log = '';
+                }
+              }
+              const decision = classifyRun({ jobs, runAttempt: run.run_attempt, repo });
+              let retried = false;
+              let action = `not retried (${decision.reason})`;
+              if (decision.retry && dryRun) action = 'would retry (transient)';
+              if (decision.retry && !dryRun) {
+                try {
+                  await github.rest.actions.reRunWorkflowFailedJobs({ owner, repo, run_id: run.id });
+                  retried = true;
+                  action = 'retried (transient)';
+                } catch (error) {
+                  errors.push(`${fullName} run ${run.id}: re-run failed: ${error.message}`);
+                  action = `re-run failed (${error.message})`;
+                }
+              }
+              failures.push({
+                repo: fullName,
+                key: causeKey(decision.cause, fullName),
+                cause: decision.cause,
+                retried,
+                attempts: Math.min(MAX_ATTEMPTS, run.run_attempt - 1),
+                action,
+                run: {
+                  html_url: run.html_url, name: run.name, run_number: run.run_number, run_attempt: run.run_attempt,
+                  event: run.event, head_branch: run.head_branch, created_at: run.created_at,
+                },
+              });
+            };
+
+            for (const { full_name: fullName, name: repo, owner: { login: owner }, default_branch: defaultBranch }
+              of selectRepos(repos, config)) {
+              try {
+                const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
+                  owner, repo, status: 'failure', created: `>=${createdSince}`, per_page: 100,
+                });
+                for (const run of runs) {
+                  if (run.updated_at < since) continue;
+                  if (!isWatchedRun(run, { defaultBranch, branches: config.branches })) continue;
+                  try {
+                    await pollRun({ owner, repo, fullName, run });
+                  } catch (error) {
+                    errors.push(`${fullName} run ${run.id}: ${error.message}`);
+                  }
+                }
+              } catch (error) {
+                errors.push(`${fullName}: ${error.message}`);
+              }
+            }
+
+            fs.writeFileSync(`${process.env.RUNNER_TEMP}/failures.json`, JSON.stringify(failures));
+            core.summary.addHeading(`CI failures since ${since}${dryRun ? ' (dry run)' : ''}`, 2);
+            if (failures.length === 0) core.summary.addRaw('No failed runs.\n');
+            for (const { repo, run, cause, key, action } of failures) {
+              core.summary.addRaw(
+                `- **${repo}** [${run.name} #${run.run_number}](${run.html_url}) attempt ${run.run_attempt}: ` +
+                `${cause.class} — \`${key}\` — ${action}\n`);
+            }
+            for (const error of errors) core.summary.addRaw(`- **Error:** ${error}\n`);
+            await core.summary.write();
+            if (errors.length > 0) core.setFailed(`${errors.length} API error(s); see the run summary.`);
+      - name: Record failures as issues
+        # Also after a failed poll step: record whatever it could read.
+        if: ${{ !cancelled() && env.DRY_RUN != 'true' }}
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
-            core.info('This is a coordination-layer stub. Add actual triage logic via the skill files and route work to human review when required.');
+            const fs = require('node:fs');
+            const {
+              GENERATED_NOTE, ISSUE_LABEL, issueBody, issueTitle, matchingIssues, occurrenceText,
+            } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/ci-failures.js`);
+            const file = `${process.env.RUNNER_TEMP}/failures.json`;
+            if (!fs.existsSync(file)) {
+              core.info('The poll step wrote no results.');
+              return;
+            }
+            const failures = JSON.parse(fs.readFileSync(file, 'utf8'));
+            // Closed issues too: a run seen in two overlapping polls must not
+            // reopen a cause the maintainer has already closed.
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              ...context.repo, labels: ISSUE_LABEL, state: 'all', per_page: 100,
+            });
+            const comments = new Map();
+            const texts = async (issue) => {
+              if (!comments.has(issue.number)) {
+                const list = await github.paginate(github.rest.issues.listComments, {
+                  ...context.repo, issue_number: issue.number, per_page: 100,
+                });
+                comments.set(issue.number, [issue.body || '', ...list.map((c) => c.body || '')]);
+              }
+              return comments.get(issue.number);
+            };
+
+            for (const failure of failures.filter((f) => !f.retried)) {
+              const matching = matchingIssues(issues, failure.key);
+              let seen = false;
+              for (const issue of matching) {
+                if ((await texts(issue)).some((text) => text.includes(failure.run.html_url))) seen = true;
+              }
+              if (seen) continue;
+              const open = matching.find((issue) => issue.state === 'open');
+              if (!open) {
+                const { data: created } = await github.rest.issues.create({
+                  ...context.repo,
+                  title: issueTitle(failure.key),
+                  body: issueBody(failure.key, failure),
+                  labels: [ISSUE_LABEL],
+                });
+                issues.push(created);
+                comments.set(created.number, [created.body]);
+                core.info(`Opened #${created.number} for ${failure.key}`);
+                continue;
+              }
+              const body = `New occurrence:\n\n${occurrenceText(failure)}\n\n${GENERATED_NOTE}`;
+              await github.rest.issues.createComment({ ...context.repo, issue_number: open.number, body });
+              (await texts(open)).push(body);
+              core.info(`Commented on #${open.number} for ${failure.key}`);
+            }
