@@ -84,4 +84,4 @@ function validateTriageReport(body) {
   return errors;
 }
 
-module.exports = { validateTriageReport };
+module.exports = { MAX_ATTEMPTS, validateTriageReport };
